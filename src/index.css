@@ -1,0 +1,278 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+@layer base {
+  :root {
+    --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    height: 100dvh;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Safe area padding helpers for mobile devices */
+.safe-top {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+.safe-bottom {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* Subtle custom scrollbars */
+.custom-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.custom-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.custom-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 999px;
+}
+.custom-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.55);
+}
+
+/* Leaflet base styling */
+.leaflet-container {
+  font-family: var(--font-sans) !important;
+  z-index: 0;
+  background: #0f172a;
+}
+
+.map-light .leaflet-container {
+  background: #e9edf2;
+}
+
+/* Night-ride dark map filter applied ONLY to map tiles so markers & routes remain vivid */
+.map-dark .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(94%) saturate(85%);
+}
+
+/* Keep attribution readable above the mobile bottom navigation bar */
+@media (max-width: 1023px) {
+  .leaflet-bottom.leaflet-right {
+    margin-bottom: 68px;
+  }
+}
+
+.leaflet-control-attribution {
+  font-size: 9px !important;
+  opacity: 0.7;
+  background: rgba(15, 23, 42, 0.65) !important;
+  color: #cbd5e1 !important;
+  border-radius: 6px 0 0 0;
+  padding: 1px 6px !important;
+}
+.map-light .leaflet-control-attribution {
+  background: rgba(255, 255, 255, 0.8) !important;
+  color: #475569 !important;
+}
+.leaflet-control-attribution a {
+  color: inherit !important;
+}
+
+/* Bike Marker Wrapper */
+.bike-marker-icon {
+  background: transparent !important;
+  border: none !important;
+}
+
+.bike-marker-root {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  cursor: pointer;
+}
+
+.bike-marker-dot {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.bike-marker-root.is-selected .bike-marker-dot {
+  transform: scale(1.18);
+  box-shadow: 0 0 0 4px rgba(249, 115, 22, 0.4), 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.bike-marker-root.is-offline .bike-marker-dot {
+  opacity: 0.6;
+  filter: grayscale(0.45);
+}
+
+.bike-marker-heading {
+  position: absolute;
+  top: -7px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 6px solid transparent;
+  border-right: 6px solid transparent;
+  border-bottom: 9px solid #ffffff;
+  filter: drop-shadow(0 -1px 2px rgba(0, 0, 0, 0.35));
+}
+
+.bike-marker-pulse {
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  border: 2px solid currentColor;
+  animation: packride-pulse 2.2s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+  pointer-events: none;
+}
+
+.bike-marker-sos-ring {
+  position: absolute;
+  inset: -10px;
+  border-radius: 9999px;
+  border: 3px solid #ef4444;
+  background: rgba(239, 68, 68, 0.2);
+  animation: packride-sos 1s ease-out infinite;
+  pointer-events: none;
+}
+
+.bike-marker-label {
+  position: absolute;
+  left: 42px;
+  top: 50%;
+  transform: translateY(-50%);
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
+  pointer-events: auto;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.bike-marker-label.dark {
+  background: rgba(15, 23, 42, 0.9);
+  color: #f8fafc;
+}
+.bike-marker-label.light {
+  background: rgba(255, 255, 255, 0.95);
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+.bike-marker-label .host-tag {
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #f97316;
+  font-weight: 800;
+}
+
+.bike-marker-label .sos-tag {
+  font-size: 9px;
+  text-transform: uppercase;
+  background: #ef4444;
+  color: #ffffff;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-weight: 800;
+}
+
+.dest-marker-root {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: auto;
+}
+
+.cluster-marker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  font-weight: 800;
+  font-size: 13px;
+  color: #fff;
+  background: linear-gradient(135deg, #f97316, #ea580c);
+  border: 3px solid #fff;
+  box-shadow: 0 6px 20px rgba(234, 88, 12, 0.45);
+}
+
+@keyframes packride-pulse {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.8;
+  }
+  70% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+}
+
+@keyframes packride-sos {
+  0% {
+    transform: scale(0.75);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1.8);
+    opacity: 0;
+  }
+}
+
+@keyframes slide-up {
+  from {
+    transform: translateY(18px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+.animate-slide-up {
+  animation: slide-up 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Remove default popup styling when using custom cards */
+.leaflet-popup-content-wrapper {
+  border-radius: 16px !important;
+  padding: 0 !important;
+  overflow: hidden;
+  box-shadow: 0 20px 45px rgba(0, 0, 0, 0.35) !important;
+}
+.leaflet-popup-content {
+  margin: 0 !important;
+}
