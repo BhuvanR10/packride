@@ -40,6 +40,7 @@ db.exec(`
     estimated_duration_s REAL,
     lag_threshold_m      INTEGER NOT NULL DEFAULT 2000,
     total_distance_m     REAL NOT NULL DEFAULT 0,
+    host_last_heartbeat  TEXT NOT NULL,
     started_at           TEXT,
     paused_at            TEXT,
     created_at           TEXT NOT NULL,
@@ -89,11 +90,24 @@ db.exec(`
     created_at      TEXT NOT NULL
   );
 
+  -- Temporary active-trip-only route history.
+  -- Exists solely in memory while the Host's session is active; purged on End / Host Leave / Host Timeout.
+  CREATE TABLE session_history (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    trip_id         TEXT NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+    participant_id  TEXT NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
+    latitude        REAL NOT NULL,
+    longitude       REAL NOT NULL,
+    speed           REAL,
+    recorded_at     TEXT NOT NULL
+  );
+
   CREATE INDEX idx_trips_code ON trips (UPPER(trip_code));
   CREATE INDEX idx_participants_trip ON participants (trip_id);
   CREATE INDEX idx_participants_user ON participants (user_id);
   CREATE INDEX idx_live_locations_trip ON live_locations (trip_id, updated_at DESC);
   CREATE INDEX idx_trip_alerts_trip_time ON trip_alerts (trip_id, created_at DESC);
+  CREATE INDEX idx_session_history_trip_time ON session_history (trip_id, recorded_at ASC);
 `);
 
 export const BIKE_COLORS = [
@@ -169,6 +183,7 @@ export function serializeTrip(row) {
     estimated_duration_s: row.estimated_duration_s ?? null,
     lag_threshold_m: row.lag_threshold_m,
     total_distance_m: row.total_distance_m,
+    host_last_heartbeat: row.host_last_heartbeat,
     started_at: row.started_at,
     paused_at: row.paused_at,
     ended_at: null,
@@ -215,6 +230,7 @@ export function isTripHost(tripId, userId) {
  * Completely purge a trip and all associated participants, live GPS rows, and alerts.
  */
 export function purgeTrip(tripId) {
+  db.prepare('DELETE FROM session_history WHERE trip_id = ?').run(tripId);
   db.prepare('DELETE FROM trip_alerts WHERE trip_id = ?').run(tripId);
   db.prepare('DELETE FROM live_locations WHERE trip_id = ?').run(tripId);
   db.prepare('DELETE FROM participants WHERE trip_id = ?').run(tripId);

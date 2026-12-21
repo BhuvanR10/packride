@@ -249,7 +249,22 @@ $$;
 
 grant execute on function public.next_bike_number(uuid) to authenticated;
 
--- Safe RPC: Host ends trip and completely purges all trip, participant, location, and alert data
+-- Temporary session-only route history (exists only while Host session is active)
+create table if not exists public.session_history (
+  id              bigserial primary key,
+  trip_id         uuid not null references public.trips(id) on delete cascade,
+  participant_id  uuid not null references public.participants(id) on delete cascade,
+  latitude        double precision not null check (latitude between -90 and 90),
+  longitude       double precision not null check (longitude between -180 and 180),
+  speed           real,
+  recorded_at     timestamptz not null default now()
+);
+
+create index if not exists idx_session_history_trip_time on public.session_history (trip_id, recorded_at asc);
+
+alter table public.trips add column if not exists host_last_heartbeat timestamptz not null default now();
+
+-- Safe RPC: Host ends/leaves trip and completely purges all trip, participant, location, alert, and session_history data
 create or replace function public.end_and_purge_trip(p_trip_id uuid)
 returns void
 language plpgsql
@@ -260,6 +275,7 @@ begin
   if not public.is_trip_host(p_trip_id) then
     raise exception 'Only the host can end and delete this trip.';
   end if;
+  delete from public.session_history where trip_id = p_trip_id;
   delete from public.trip_alerts where trip_id = p_trip_id;
   delete from public.live_locations where trip_id = p_trip_id;
   delete from public.participants where trip_id = p_trip_id;
@@ -268,6 +284,49 @@ end;
 $$;
 
 grant execute on function public.end_and_purge_trip(uuid) to authenticated;
+
+-- Host heartbeat RPC (distinguishes temporary network blip from definitive Host departure)
+create or replace function public.host_heartbeat(p_trip_id uuid)
+returns timestamptz
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_now timestamptz := now();
+begin
+  if not public.is_trip_host(p_trip_id) then
+    raise exception 'Only the host can send trip heartbeats.';
+  end if;
+  update public.trips set host_last_heartbeat = v_now, updated_at = v_now where id = p_trip_id;
+  return v_now;
+end;
+$$;
+
+grant execute on function public.host_heartbeat(uuid) to authenticated;
+
+alter table public.session_history enable row level security;
+
+drop policy if exists "Trip members can read active session history" on public.session_history;
+create policy "Trip members can read active session history"
+  on public.session_history for select
+  to authenticated
+  using (public.is_trip_member(trip_id));
+
+drop policy if exists "Participants can record active session points" on public.session_history;
+create policy "Participants can record active session points"
+  on public.session_history for insert
+  to authenticated
+  with check (
+    exists (
+      select 1
+      from public.participants p
+      where p.id = participant_id
+        and p.trip_id = session_history.trip_id
+        and p.user_id = auth.uid()
+        and p.tracking_status not in ('left', 'removed')
+    )
+  );
 
 -- Drop legacy location_history if present (no permanent GPS breadcrumb retention)
 drop table if exists public.location_history;

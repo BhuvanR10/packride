@@ -5,6 +5,8 @@ import type {
   AuthUser,
   LiveLocation,
   Participant,
+  SessionHistoryData,
+  SessionTrailPoint,
   TrackingStatus,
   Trip,
   TripAlert,
@@ -312,6 +314,38 @@ export class SupabaseBackendAdapter implements BackendAdapter {
     if (error) throw new Error(error.message);
   }
 
+  async sendHostHeartbeat(tripId: string): Promise<void> {
+    await this.client.rpc('host_heartbeat', { p_trip_id: tripId });
+  }
+
+  async getSessionHistory(tripId: string): Promise<SessionHistoryData> {
+    const [alertsRes, trailRes, leftRes] = await Promise.all([
+      this.client
+        .from('trip_alerts')
+        .select('*')
+        .eq('trip_id', tripId)
+        .order('created_at', { ascending: false })
+        .limit(100),
+      this.client
+        .from('session_history')
+        .select('participant_id, latitude, longitude, speed, recorded_at')
+        .eq('trip_id', tripId)
+        .order('recorded_at', { ascending: true })
+        .limit(4000),
+      this.client
+        .from('participants')
+        .select('*')
+        .eq('trip_id', tripId)
+        .eq('tracking_status', 'left')
+        .order('last_seen_at', { ascending: false }),
+    ]);
+    return {
+      events: (alertsRes.data || []) as TripAlert[],
+      trail: (trailRes.data || []) as SessionTrailPoint[],
+      leftParticipants: (leftRes.data || []) as Participant[],
+    };
+  }
+
   async updateParticipantStatus(
     tripId: string,
     participantId: string,
@@ -356,6 +390,17 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       .from('participants')
       .update({ tracking_status: 'live', last_seen_at: now })
       .eq('id', input.participant_id);
+
+    if (input.record_history !== false) {
+      await this.client.from('session_history').insert({
+        trip_id: tripId,
+        participant_id: input.participant_id,
+        latitude: input.latitude,
+        longitude: input.longitude,
+        speed: input.speed,
+        recorded_at: now,
+      });
+    }
 
     return data as LiveLocation;
   }

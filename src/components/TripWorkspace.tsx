@@ -20,6 +20,7 @@ import {
   X,
   SlidersHorizontal,
 } from 'lucide-react';
+import { backend } from '../services/backend';
 import { useTripSession } from '../hooks/useTripSession';
 import { useWakeLock } from '../hooks/useWakeLock';
 import { LiveMap } from './LiveMap';
@@ -34,6 +35,7 @@ import type {
   BatteryMode,
   MapTheme,
   RiderViewModel,
+  SessionTrailPoint,
 } from '../types';
 
 interface TripWorkspaceProps {
@@ -67,10 +69,12 @@ export function TripWorkspace({
   const [panelTab, setPanelTab] = useState<PanelTab>('riders');
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
 
-  // Modals
+  // Modals & active-session temporary trail
   const [shareOpen, setShareOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sosOpen, setSosOpen] = useState(false);
+  const [sessionTrail, setSessionTrail] = useState<SessionTrailPoint[]>([]);
+  const [showingTrail, setShowingTrail] = useState(false);
   const useGoogleMaps = hasGoogleMapsApiKey();
 
   const handleRemovedOrLeft = useCallback(
@@ -126,13 +130,30 @@ export function TripWorkspace({
     }
   };
 
+  const handleToggleTrail = async () => {
+    if (showingTrail) {
+      setShowingTrail(false);
+      setSessionTrail([]);
+      return;
+    }
+    try {
+      const data = await backend.getSessionHistory(tripId);
+      setSessionTrail(data.trail);
+      setShowingTrail(true);
+    } catch {
+      setSessionTrail([]);
+      setShowingTrail(false);
+    }
+  };
+
   const handleLeave = async () => {
     if (session.trip?.status !== 'ended') {
       try {
         await session.leaveTrip();
       } catch {
-        // still exit UI
+        onExitTrip();
       }
+      return;
     }
     onExitTrip();
   };
@@ -207,6 +228,7 @@ export function TripWorkspace({
             onSelectRider={(pid) => setSelectedRiderId(pid)}
             mapTheme={mapTheme}
             comparePair={comparePair}
+            sessionTrail={showingTrail ? sessionTrail : undefined}
             focusTrigger={focusTrigger}
             fitPackSeq={fitPackSeq}
           />
@@ -332,6 +354,13 @@ export function TripWorkspace({
                 : 'GPS sharing paused'}
           </button>
 
+          {session.hostReconnecting && (
+            <div className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-950/90 px-3 py-1 text-[11px] font-medium text-amber-200 shadow-lg backdrop-blur-md">
+              <Loader2 className="h-3 w-3 shrink-0 animate-spin text-amber-400" />
+              <span>Host reconnecting — session stays active</span>
+            </div>
+          )}
+
           {session.gps.error && sharingEnabled && trip.status !== 'ended' && (
             <div className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-950/90 px-3 py-1 text-[11px] font-medium text-amber-200 shadow-lg backdrop-blur-md">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
@@ -444,6 +473,7 @@ export function TripWorkspace({
           onTabChange={setPanelTab}
           trip={trip}
           riders={session.riders}
+          leftParticipants={session.leftParticipants}
           alerts={session.alerts}
           myParticipantId={myParticipantId}
           selectedRiderId={selectedRiderId}
@@ -466,6 +496,8 @@ export function TripWorkspace({
           onToggleWakeLock={() => setWakeLockEnabled((v) => !v)}
           onOpenShare={() => setShareOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
+          showingTrail={showingTrail}
+          onToggleTrail={handleToggleTrail}
           onAckAlert={session.acknowledgeAlert}
         />
       </aside>
@@ -542,6 +574,7 @@ export function TripWorkspace({
               onTabChange={setPanelTab}
               trip={trip}
               riders={session.riders}
+              leftParticipants={session.leftParticipants}
               alerts={session.alerts}
               myParticipantId={myParticipantId}
               selectedRiderId={selectedRiderId}
@@ -564,6 +597,8 @@ export function TripWorkspace({
               onToggleWakeLock={() => setWakeLockEnabled((v) => !v)}
               onOpenShare={() => setShareOpen(true)}
               onOpenSettings={() => setSettingsOpen(true)}
+              showingTrail={showingTrail}
+              onToggleTrail={handleToggleTrail}
               onAckAlert={session.acknowledgeAlert}
             />
           </div>

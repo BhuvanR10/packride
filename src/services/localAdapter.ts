@@ -2,6 +2,7 @@ import type {
   AuthUser,
   LiveLocation,
   Participant,
+  SessionHistoryData,
   TrackingStatus,
   Trip,
   TripAlert,
@@ -136,6 +137,19 @@ export class LocalBackendAdapter implements BackendAdapter {
     );
   }
 
+  async sendHostHeartbeat(tripId: string): Promise<void> {
+    await this.request<{ ok: boolean }>(`/api/trips/${encodeURIComponent(tripId)}/heartbeat`, {
+      method: 'POST',
+    });
+  }
+
+  async getSessionHistory(tripId: string): Promise<SessionHistoryData> {
+    await this.ensureSession();
+    return this.request<SessionHistoryData>(
+      `/api/trips/${encodeURIComponent(tripId)}/session-history`
+    );
+  }
+
   async updateParticipantStatus(
     tripId: string,
     participantId: string,
@@ -253,7 +267,15 @@ export class LocalBackendAdapter implements BackendAdapter {
           const msg = JSON.parse(String(event.data));
           if (msg.type === 'trip:ended') {
             closedByUser = true;
-            handlers.onTripEnded(msg.message || 'Trip ended by host. All trip data has been cleared.');
+            stopResyncFallback();
+            handlers.onTripEnded(
+              msg.message || 'Trip ended by host. All temporary trip data and history have been cleared.',
+              msg.reason
+            );
+            return;
+          }
+          if (msg.type === 'host:heartbeat' && msg.host_last_heartbeat) {
+            handlers.onHostHeartbeat?.(msg.host_last_heartbeat);
             return;
           }
           if (msg.type === 'trip:update' && msg.trip) {

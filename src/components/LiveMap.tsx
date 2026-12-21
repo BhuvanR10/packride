@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
-import type { MapTheme, RiderViewModel, Trip } from '../types';
+import type { MapTheme, RiderViewModel, SessionTrailPoint, Trip } from '../types';
 import { formatDistance, haversineMeters } from '../lib/geo';
 
 interface LiveMapProps {
@@ -11,6 +11,7 @@ interface LiveMapProps {
   onSelectRider: (participantId: string | null) => void;
   mapTheme: MapTheme;
   comparePair?: [string, string] | null;
+  sessionTrail?: SessionTrailPoint[];
   focusTrigger?: { lat: number; lng: number; zoom?: number; seq: number } | null;
   fitPackSeq?: number;
 }
@@ -157,6 +158,7 @@ export function LiveMap({
   onSelectRider,
   mapTheme,
   comparePair,
+  sessionTrail,
   focusTrigger,
   fitPackSeq,
 }: LiveMapProps) {
@@ -167,6 +169,7 @@ export function LiveMap({
   const startMarkerRef = useRef<L.Marker | null>(null);
   const destMarkerRef = useRef<L.Marker | null>(null);
   const compareLayerRef = useRef<L.LayerGroup | null>(null);
+  const trailLayerRef = useRef<L.LayerGroup | null>(null);
   const clusterLayerRef = useRef<L.LayerGroup | null>(null);
   const animatedMarkersRef = useRef<Map<string, AnimatedMarkerState>>(new Map());
   const accuracyCirclesRef = useRef<Map<string, L.Circle>>(new Map());
@@ -195,6 +198,7 @@ export function LiveMap({
     }).addTo(map);
 
     compareLayerRef.current = L.layerGroup().addTo(map);
+    trailLayerRef.current = L.layerGroup().addTo(map);
     clusterLayerRef.current = L.layerGroup().addTo(map);
 
     map.on('zoomend', () => setZoom(map.getZoom()));
@@ -279,6 +283,31 @@ export function LiveMap({
     trip.route_geojson,
     mapTheme,
   ]);
+
+  // Render active-session temporary trail (cleared when Host ends or leaves trip)
+  useEffect(() => {
+    const group = trailLayerRef.current;
+    if (!group) return;
+    group.clearLayers();
+    if (!sessionTrail?.length) return;
+
+    const byRider = new Map<string, [number, number][]>();
+    for (const pt of sessionTrail) {
+      const arr = byRider.get(pt.participant_id) || [];
+      arr.push([pt.latitude, pt.longitude]);
+      byRider.set(pt.participant_id, arr);
+    }
+    byRider.forEach((pts, pid) => {
+      if (pts.length < 2) return;
+      const rider = riders.find((r) => r.participant.id === pid);
+      L.polyline(pts, {
+        color: rider?.participant.marker_color || '#38bdf8',
+        weight: 3.5,
+        opacity: 0.78,
+        dashArray: '4 6',
+      }).addTo(group);
+    });
+  }, [sessionTrail, riders]);
 
   // Smoothly update rider bike markers (with zoom-aware clustering for 50-100+ bikes)
   useEffect(() => {

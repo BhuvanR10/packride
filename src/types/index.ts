@@ -31,6 +31,7 @@ export interface Trip {
   estimated_duration_s: number | null;
   lag_threshold_m: number;
   total_distance_m: number;
+  host_last_heartbeat?: string;
   started_at: string | null;
   paused_at: string | null;
   ended_at: string | null;
@@ -152,6 +153,20 @@ export interface PlaceSuggestion {
   short_name: string;
   lat: number;
   lng: number;
+}
+
+export interface SessionTrailPoint {
+  participant_id: string;
+  latitude: number;
+  longitude: number;
+  speed: number | null;
+  recorded_at: string;
+}
+
+export interface SessionHistoryData {
+  events: TripAlert[];
+  trail: SessionTrailPoint[];
+  leftParticipants: Participant[];
 }
 
 export interface SavedSession {

@@ -4,6 +4,7 @@ import type {
   LiveLocation,
   Participant,
   RouteGeoJson,
+  SessionHistoryData,
   TrackingStatus,
   Trip,
   TripAlert,
@@ -87,7 +88,8 @@ export interface TripFullState {
 export interface TripRealtimeHandlers {
   onConnectionChange: (state: ConnectionState) => void;
   onTripUpdate: (trip: Trip) => void;
-  onTripEnded: (message: string) => void;
+  onTripEnded: (message: string, reason?: string) => void;
+  onHostHeartbeat?: (timestamp: string) => void;
   onParticipantUpsert: (participant: Participant) => void;
   onLocationUpdate: (location: LiveLocation) => void;
   onAlertNew: (alert: TripAlert) => void;
@@ -114,6 +116,8 @@ export interface BackendAdapter {
   getTripState(tripId: string): Promise<TripFullState>;
   updateTrip(tripId: string, input: UpdateTripInput): Promise<Trip>;
   endAndPurgeTrip(tripId: string): Promise<void>;
+  sendHostHeartbeat(tripId: string): Promise<void>;
+  getSessionHistory(tripId: string): Promise<SessionHistoryData>;
 
   updateParticipantStatus(
     tripId: string,

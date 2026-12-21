@@ -20,12 +20,14 @@ import {
   Crosshair,
   SunMedium,
   ArrowLeftRight,
-  Bell,
   SlidersHorizontal,
   Lock,
+  History,
+  Route as RouteIcon,
 } from 'lucide-react';
 import type {
   BatteryMode,
+  Participant,
   RiderViewModel,
   Trip,
   TripAlert,
@@ -52,6 +54,7 @@ interface TripDashboardPanelProps {
   onTabChange: (tab: PanelTab) => void;
   trip: Trip;
   riders: RiderViewModel[];
+  leftParticipants: Participant[];
   alerts: TripAlert[];
   myParticipantId: string | null;
   selectedRiderId: string | null;
@@ -85,6 +88,8 @@ interface TripDashboardPanelProps {
   onToggleWakeLock: () => void;
   onOpenShare: () => void;
   onOpenSettings: () => void;
+  showingTrail: boolean;
+  onToggleTrail: () => void;
   onAckAlert: (alertId: string) => void;
 }
 
@@ -101,6 +106,7 @@ export function TripDashboardPanel({
   onTabChange,
   trip,
   riders,
+  leftParticipants,
   alerts,
   myParticipantId,
   selectedRiderId,
@@ -123,10 +129,13 @@ export function TripDashboardPanel({
   onToggleWakeLock,
   onOpenShare,
   onOpenSettings,
+  showingTrail,
+  onToggleTrail,
   onAckAlert,
 }: TripDashboardPanelProps) {
   const [search, setSearch] = useState('');
   const [confirmEnd, setConfirmEnd] = useState(false);
+  const [confirmHostLeave, setConfirmHostLeave] = useState(false);
 
   const filteredRiders = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -316,6 +325,29 @@ export function TripDashboardPanel({
                 </div>
               )}
             </div>
+
+            {leftParticipants.length > 0 && (
+              <div className="pt-2 border-t border-slate-500/15 space-y-1.5">
+                <div className={`text-[10px] font-bold uppercase tracking-wider ${muted}`}>
+                  Left Trip ({leftParticipants.length})
+                </div>
+                {leftParticipants.map((p) => (
+                  <div
+                    key={p.id}
+                    className={`flex items-center justify-between rounded-xl border px-2.5 py-2 text-[11px] opacity-70 ${
+                      dark ? 'border-slate-800 bg-slate-900/40' : 'border-slate-200 bg-slate-50'
+                    }`}
+                  >
+                    <span className="truncate font-semibold">
+                      Bike {p.bike_number} – {p.participant_name} ({p.bike_name})
+                    </span>
+                    <span className="shrink-0 font-bold text-slate-400">
+                      Left · {formatRelativeTime(p.last_seen_at)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {riders.length === 1 && (
               <div
@@ -751,22 +783,76 @@ export function TripDashboardPanel({
               </div>
             )}
 
-            {/* Leave active trip */}
-            <button
-              type="button"
-              onClick={onLeaveTrip}
-              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/10 py-2.5 text-xs font-bold text-red-500 hover:bg-red-500/20"
-            >
-              <LogOut className="h-3.5 w-3.5" /> Leave Trip
-            </button>
+            {/* Leave active trip (Host leaving closes entire session; Receiver leaving only removes self) */}
+            {isHost ? (
+              !confirmHostLeave ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmHostLeave(true)}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/10 py-2.5 text-xs font-bold text-red-500 hover:bg-red-500/20"
+                >
+                  <LogOut className="h-3.5 w-3.5" /> Leave & Close Trip for All
+                </button>
+              ) : (
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmHostLeave(false)}
+                    className={`flex-1 rounded-xl border py-2.5 text-xs font-bold ${
+                      dark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-300 bg-white hover:bg-slate-50'
+                    }`}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmHostLeave(false);
+                      onLeaveTrip();
+                    }}
+                    className="flex-1 rounded-xl bg-red-600 py-2.5 text-xs font-extrabold text-white hover:bg-red-700"
+                  >
+                    Close Session
+                  </button>
+                </div>
+              )
+            ) : (
+              <button
+                type="button"
+                onClick={onLeaveTrip}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/10 py-2.5 text-xs font-bold text-red-500 hover:bg-red-500/20"
+              >
+                <LogOut className="h-3.5 w-3.5" /> Leave Trip
+              </button>
+            )}
 
-            {/* Recent Alerts & Events */}
-            <div>
-              <div className={`mb-1.5 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider ${muted}`}>
-                <Bell className="h-3 w-3" /> Trip Activity
+            {/* Temporary Active-Session Trip History */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className={`flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider ${muted}`}>
+                    <History className="h-3 w-3 text-orange-500" /> Temporary Trip History
+                  </div>
+                  <div className={`text-[10px] ${muted}`}>
+                    Active session only · cleared when Host ends or leaves
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onToggleTrail}
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
+                    showingTrail
+                      ? 'border-orange-500 bg-orange-500/20 text-orange-500'
+                      : dark
+                        ? 'border-slate-700 bg-slate-800 text-slate-300 hover:border-orange-500/50'
+                        : 'border-slate-300 bg-white text-slate-600 hover:border-orange-400'
+                  }`}
+                >
+                  <RouteIcon className="h-3 w-3" /> {showingTrail ? 'Hide Trail' : 'Show Trail'}
+                </button>
               </div>
               <div className="space-y-1.5">
-                {alerts.slice(0, 12).map((a) => {
+                {alerts.slice(0, 20).map((a) => {
                   const isSos = a.type === 'sos';
                   const isAck = a.acknowledged_by.length > 0;
                   return (

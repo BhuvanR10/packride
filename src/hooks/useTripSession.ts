@@ -50,6 +50,7 @@ export function useTripSession({
   const [error, setError] = useState<string | null>(null);
   const [connectionState, setConnectionState] = useState<ConnectionState>('connecting');
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [hostLastHeartbeat, setHostLastHeartbeat] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Array<{ id: string; type: TripAlert['type']; message: string }>>([]);
 
   const subscriptionRef = useRef<ReturnType<typeof backend.subscribeToTrip> | null>(null);
@@ -101,6 +102,7 @@ export function useTripSession({
       .then((state) => {
         if (cancelled) return;
         setTrip(state.trip);
+        setHostLastHeartbeat(state.trip.host_last_heartbeat || state.trip.updated_at);
         setParticipants(state.participants);
         const locMap: Record<string, LiveLocation> = {};
         for (const loc of state.locations) {
@@ -127,6 +129,10 @@ export function useTripSession({
       onTripUpdate: (updatedTrip) => {
         if (cancelled) return;
         setTrip(updatedTrip);
+        if (updatedTrip.host_last_heartbeat) setHostLastHeartbeat(updatedTrip.host_last_heartbeat);
+      },
+      onHostHeartbeat: (ts) => {
+        if (!cancelled) setHostLastHeartbeat(ts);
       },
       onTripEnded: (message) => {
         if (cancelled) return;
@@ -540,12 +546,41 @@ export function useTripSession({
     [trip]
   );
 
+  // Host sends periodic heartbeat so temporary network drops never close the trip,
+  // while definitively abandoned sessions are cleaned up automatically by the backend.
+  useEffect(() => {
+    if (!tripId || !isHost || isTripEnded) return;
+    const beat = () => {
+      backend
+        .sendHostHeartbeat(tripId)
+        .then(() => setHostLastHeartbeat(new Date().toISOString()))
+        .catch(() => {});
+    };
+    beat();
+    const id = window.setInterval(beat, 20000);
+    window.addEventListener('online', beat);
+    document.addEventListener('visibilitychange', beat);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('online', beat);
+      document.removeEventListener('visibilitychange', beat);
+    };
+  }, [tripId, isHost, isTripEnded]);
+
   const leaveTrip = useCallback(async () => {
     if (!trip || !myParticipantId) return;
-    await backend.updateParticipantStatus(trip.id, myParticipantId, 'left');
     stopNativeForegroundTracking().catch(() => {});
     gps.stop();
-  }, [trip, myParticipantId, gps]);
+    if (isHost) {
+      // Host leaving closes & purges the entire trip session and temporary history for everyone
+      await backend.updateParticipantStatus(trip.id, myParticipantId, 'left');
+      onRemovedOrLeft?.('Host left the trip. The session has been closed and all temporary trip history cleared.');
+    } else {
+      // Receiver leaving removes only themselves; trip & temporary history stay alive for Host & others
+      await backend.updateParticipantStatus(trip.id, myParticipantId, 'left');
+      onRemovedOrLeft?.('You left the trip. Other participants continue normally.');
+    }
+  }, [trip, myParticipantId, isHost, gps, onRemovedOrLeft]);
 
   const sendSos = useCallback(
     async (note?: string) => {
@@ -640,9 +675,22 @@ export function useTripSession({
     });
   }, [trip, riders, stats.totalDistanceM, isTripEnded, nowMs]);
 
+  const leftParticipants = useMemo(
+    () => participants.filter((p) => p.tracking_status === 'left'),
+    [participants]
+  );
+
+  // Calm temporary disconnect detection for Receivers (trip stays alive during brief Host drops)
+  const hostReconnecting = useMemo(() => {
+    if (isHost || !trip || !hostLastHeartbeat) return false;
+    const ageSec = Math.floor((nowMs - new Date(hostLastHeartbeat).getTime()) / 1000);
+    return ageSec > 65;
+  }, [isHost, trip, hostLastHeartbeat, nowMs]);
+
   return {
     trip,
     participants,
+    leftParticipants,
     riders,
     locationsMap,
     alerts,
@@ -652,6 +700,7 @@ export function useTripSession({
     loading,
     error,
     connectionState,
+    hostReconnecting,
     myParticipant,
     isHost,
     stats,

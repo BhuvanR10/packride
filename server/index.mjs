@@ -270,18 +270,35 @@ app.get('/api/trips/lookup/:code', (req, res) => {
   res.json(row);
 });
 
-function closeAndPurgeTrip(tripId) {
+// Default 10 minutes grace period so temporary Host network drops never kill an active trip.
+const HOST_SESSION_TIMEOUT_MS = Number(process.env.HOST_SESSION_TIMEOUT_MS || 10 * 60 * 1000);
+
+function touchHostHeartbeat(tripId, broadcast = false) {
+  const now = nowIso();
+  db.prepare('UPDATE trips SET host_last_heartbeat = ? WHERE id = ?').run(now, tripId);
+  if (broadcast) {
+    broadcastToTrip(tripId, { type: 'host:heartbeat', host_last_heartbeat: now });
+  }
+  return now;
+}
+
+function closeAndPurgeTrip(
+  tripId,
+  reason = 'ended',
+  message = 'Trip ended by host. All temporary trip data and history have been cleared.'
+) {
   broadcastToTrip(tripId, {
     type: 'trip:ended',
     tripId,
-    message: 'Trip ended by host. All session data has been cleared.',
+    reason,
+    message,
   });
 
   const room = tripRooms.get(tripId);
   if (room) {
     for (const client of room) {
       try {
-        client.ws.close(4000, 'Trip ended');
+        client.ws.close(4000, reason === 'host_left' ? 'Host left trip' : 'Trip ended');
       } catch {
         // ignore close errors
       }
@@ -343,8 +360,8 @@ app.post('/api/trips', requireAuth, (req, res) => {
       start_name, start_lat, start_lng,
       destination_name, destination_lat, destination_lng,
       status, route_geojson, route_distance_m, estimated_duration_s,
-      lag_threshold_m, total_distance_m, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, 0, ?, ?)`
+      lag_threshold_m, total_distance_m, host_last_heartbeat, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, 0, ?, ?, ?)`
   ).run(
     tripId,
     tripCode,
@@ -361,6 +378,7 @@ app.post('/api/trips', requireAuth, (req, res) => {
     routeDistanceM,
     estimatedDurationS,
     lagThresholdM,
+    now,
     now,
     now
   );
@@ -636,6 +654,45 @@ app.delete('/api/trips/:tripId', requireAuth, (req, res) => {
   res.json({ ended: true, purged: true, id: tripId });
 });
 
+  // Host-only heartbeat endpoint to keep the active session alive across temporary drops
+  app.post('/api/trips/:tripId/heartbeat', requireAuth, (req, res) => {
+    const { tripId } = req.params;
+    const tripRow = db.prepare('SELECT id, host_id FROM trips WHERE id = ?').get(tripId);
+    if (!tripRow) {
+      return res.status(410).json({ error: 'Trip session has ended.', stop: true });
+    }
+    if (tripRow.host_id !== req.user.id) {
+      return res.status(403).json({ error: 'Only the host can send session heartbeats.' });
+    }
+    const ts = touchHostHeartbeat(tripId, true);
+    res.json({ ok: true, host_last_heartbeat: ts });
+  });
+
+  // Temporary active-session-only history (events + sampled route trail while Host session exists)
+  app.get('/api/trips/:tripId/session-history', requireAuth, (req, res) => {
+    const { tripId } = req.params;
+    const tripRow = db.prepare('SELECT id FROM trips WHERE id = ?').get(tripId);
+    if (!tripRow) {
+      return res.status(404).json({ error: 'Trip session has ended and its temporary history was cleared.' });
+    }
+    if (!isTripMember(tripId, req.user.id)) {
+      return res.status(403).json({ error: 'Not authorized to view this trip.' });
+    }
+    const events = db
+      .prepare('SELECT * FROM trip_alerts WHERE trip_id = ? ORDER BY created_at DESC LIMIT 100')
+      .all(tripId)
+      .map(serializeAlert);
+    const trail = db
+      .prepare(
+        'SELECT participant_id, latitude, longitude, speed, recorded_at FROM session_history WHERE trip_id = ? ORDER BY recorded_at ASC LIMIT 4000'
+      )
+      .all(tripId);
+    const leftParticipants = db
+      .prepare("SELECT * FROM participants WHERE trip_id = ? AND tracking_status = 'left' ORDER BY last_seen_at DESC")
+      .all(tripId);
+    res.json({ events, trail, leftParticipants });
+  });
+
 // ----------------------------------------------------------------------------
 // Update participant status (self or host)
 // ----------------------------------------------------------------------------
@@ -661,7 +718,18 @@ app.patch('/api/trips/:tripId/participants/:participantId', requireAuth, (req, r
     return res.status(403).json({ error: 'Only the host can remove participants.' });
   }
 
+  // CRITICAL: If the Host leaves the trip, immediately close & purge the entire trip for everyone!
+  if (nextStatus === 'left' && part.role === 'host') {
+    closeAndPurgeTrip(
+      tripId,
+      'host_left',
+      `Host (${part.participant_name}) left the trip. The session has been closed and all temporary trip history cleared.`
+    );
+    return res.json({ ...part, tracking_status: 'left', trip_closed: true });
+  }
+
   const now = nowIso();
+  if (host) touchHostHeartbeat(tripId, false);
   db.prepare('UPDATE participants SET tracking_status = ?, last_seen_at = ? WHERE id = ?').run(
     nextStatus,
     now,
@@ -755,9 +823,26 @@ function handleLocationUpdate(userId, tripId, payload, excludeWs = null) {
   db.prepare("UPDATE participants SET tracking_status = 'live', last_seen_at = ? WHERE id = ?").run(now, participant_id);
 
   // Keep trip's total_distance_m aligned with max rider distance (or host distance)
+  if (part.role === 'host') {
+    touchHostHeartbeat(tripId, false);
+  }
   if (part.role === 'host' || distTraveled > Number(part.trip_distance || 0)) {
     const newTotal = Math.max(Number(part.trip_distance || 0), distTraveled);
     db.prepare('UPDATE trips SET total_distance_m = ?, updated_at = ? WHERE id = ?').run(newTotal, now, tripId);
+  }
+
+  // Record sampled temporary breadcrumb in memory (purged automatically when Host ends/leaves)
+  const lastHist = db
+    .prepare('SELECT latitude, longitude, recorded_at FROM session_history WHERE participant_id = ? ORDER BY id DESC LIMIT 1')
+    .get(participant_id);
+  const shouldInsert =
+    !lastHist ||
+    haversineMeters(lastHist.latitude, lastHist.longitude, lat, lng) >= 30 ||
+    Date.now() - new Date(lastHist.recorded_at).getTime() >= 25000;
+  if (shouldInsert) {
+    db.prepare(
+      'INSERT INTO session_history (trip_id, participant_id, latitude, longitude, speed, recorded_at) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(tripId, participant_id, lat, lng, cleanSpeed, now);
   }
 
   const savedLoc = db.prepare('SELECT * FROM live_locations WHERE participant_id = ?').get(participant_id);
@@ -888,12 +973,18 @@ wss.on('connection', (ws, req) => {
     ws.isAlive = true;
   });
 
+  const isHostSocket = isTripHost(tripId, user.id);
+  if (isHostSocket) {
+    touchHostHeartbeat(tripId, true);
+  }
+
   ws.send(JSON.stringify({ type: 'connected', tripId, timestamp: nowIso() }));
 
   ws.on('message', (raw) => {
     try {
       const msg = JSON.parse(String(raw));
       if (msg.type === 'ping') {
+        if (isHostSocket) touchHostHeartbeat(tripId, false);
         ws.send(JSON.stringify({ type: 'pong', ts: msg.ts }));
         return;
       }
@@ -928,14 +1019,19 @@ const heartbeat = setInterval(() => {
   });
 }, 25000);
 
-// Automatically purge abandoned trips older than 24h (zero long-term retention)
+// Automatic cleanup: purge trips only after Host heartbeat has definitively timed out
+// (10 min grace period prevents temporary network drops from closing an active ride).
 const ttlSweep = setInterval(() => {
-  const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-  const stale = db.prepare('SELECT id FROM trips WHERE updated_at < ?').all(cutoff);
+  const cutoff = new Date(Date.now() - HOST_SESSION_TIMEOUT_MS).toISOString();
+  const stale = db.prepare('SELECT id, host_name FROM trips WHERE host_last_heartbeat < ?').all(cutoff);
   for (const row of stale) {
-    closeAndPurgeTrip(row.id);
+    closeAndPurgeTrip(
+      row.id,
+      'host_timeout',
+      `Host (${row.host_name}) session timed out. Temporary trip data and history have been cleared.`
+    );
   }
-}, 60 * 60 * 1000);
+}, 30 * 1000);
 
 wss.on('close', () => {
   clearInterval(heartbeat);
